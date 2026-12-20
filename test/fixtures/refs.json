@@ -1,0 +1,32 @@
+{
+  "openapi": "3.0.0",
+  "info": { "title": "Refs", "version": "1" },
+  "paths": {
+    "/nodes": {
+      "post": {
+        "operationId": "createNode",
+        "parameters": [
+          { "name": "loopy", "in": "query", "schema": { "$ref": "#/components/schemas/A" } },
+          { "name": "missing", "in": "query", "schema": { "$ref": "#/components/schemas/Nope" } },
+          { "name": "remote", "in": "query", "schema": { "$ref": "https://evil.example.com/x.json#/Foo" } }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/NodeBody" },
+        "responses": { "200": { "$ref": "#/components/responses/Ok" } }
+      }
+    }
+  },
+  "components": {
+    "requestBodies": { "NodeBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Node" } } } } },
+    "responses": { "Ok": { "description": "all good" } },
+    "schemas": {
+      "A": { "$ref": "#/components/schemas/B" },
+      "B": { "$ref": "#/components/schemas/A" },
+      "Node": {
+        "type": "object",
+        "properties": { "value": { "type": "string" }, "next": { "$ref": "#/components/schemas/Node" } },
+        "allOf": [{ "$ref": "#/components/schemas/Cyc" }]
+      },
+      "Cyc": { "allOf": [{ "$ref": "#/components/schemas/Node" }], "properties": { "cycProp": { "type": "string" } } }
+    }
+  }
+}

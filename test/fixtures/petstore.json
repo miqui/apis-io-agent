@@ -1,0 +1,63 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Petstore", "version": "1.2.0", "description": "A tiny pet store API used for tests." },
+  "servers": [{ "url": "https://petstore.example.com/v1" }, { "url": "https://staging.petstore.example.com/v1" }],
+  "tags": [{ "name": "pets", "description": "Pet operations" }, { "name": "store" }],
+  "security": [{ "apiKey": [] }],
+  "paths": {
+    "/pets": {
+      "parameters": [{ "name": "X-Trace", "in": "header", "required": false, "schema": { "type": "string" } }],
+      "get": {
+        "operationId": "listPets",
+        "summary": "List pets",
+        "tags": ["pets"],
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "format": "int32" } },
+          { "$ref": "#/components/parameters/StatusParam" }
+        ],
+        "responses": {
+          "200": { "description": "A list of pets", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Pet" } } } } },
+          "default": { "description": "unexpected error" }
+        }
+      },
+      "post": {
+        "operationId": "createPet",
+        "summary": "Create a pet",
+        "tags": ["pets"],
+        "security": [{ "oauth": ["write:pets"] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/NewPet" } },
+            "application/xml": { "schema": { "$ref": "#/components/schemas/NewPet" } }
+          }
+        },
+        "responses": { "201": { "description": "Created" }, "400": { "description": "Bad request" } }
+      }
+    },
+    "/pets/{petId}": {
+      "get": {
+        "operationId": "getPet",
+        "summary": "Get a pet",
+        "tags": ["pets"],
+        "parameters": [{ "name": "petId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "The pet", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Pet" } } } } }
+      },
+      "delete": { "summary": "Delete a pet", "tags": ["pets"], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/store/inventory": {
+      "get": { "operationId": "getInventory", "summary": "Inventory", "tags": ["store"], "responses": { "200": { "description": "OK" } } }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+      "oauth": { "type": "oauth2", "flows": { "implicit": { "authorizationUrl": "https://example.com/auth", "scopes": { "write:pets": "write" } } } }
+    },
+    "parameters": { "StatusParam": { "name": "status", "in": "query", "required": false, "schema": { "type": "string", "enum": ["available", "sold"] } } },
+    "schemas": {
+      "NewPet": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "tag": { "type": "string" } } },
+      "Pet": { "allOf": [{ "$ref": "#/components/schemas/NewPet" }, { "type": "object", "properties": { "id": { "type": "integer" } } }] }
+    }
+  }
+}
