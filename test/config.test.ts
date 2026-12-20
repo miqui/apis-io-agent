@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
-import { APIS_IO_MCP_URL, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
+import { APIS_IO_MCP_URL, BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
 
 const SECRET = 'sk-or-v1-super-secret-value-123';
 
@@ -50,12 +50,12 @@ describe('loadConfig', () => {
     const cfg = loadConfig({
       OPENROUTER_API_KEY: SECRET,
       MODEL_ID: 'openai/gpt-5',
-      APIS_IO_MCP_URL: 'http://localhost:9999/mcp',
+      APIS_IO_MCP_URL: 'https://mcp.example.test/mcp',
       MAX_TURNS: '5',
       TEMPERATURE: '0.2',
     });
     expect(cfg.modelId).toBe('openai/gpt-5');
-    expect(cfg.mcpUrl).toBe('http://localhost:9999/mcp');
+    expect(cfg.mcpUrl).toBe('https://mcp.example.test/mcp');
     expect(cfg.maxTurns).toBe(5);
     expect(cfg.temperature).toBe(0.2);
   });
@@ -74,6 +74,18 @@ describe('loadConfig', () => {
     expect(cfg.apiKey).toBeUndefined();
   });
 
+  it('gives bedrock its own default model id (not the OpenRouter one)', () => {
+    const cfg = loadConfig({ MODEL_PROVIDER: 'bedrock' });
+    expect(cfg.modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
+    expect(cfg.modelId).not.toBe(DEFAULT_MODEL_ID);
+    expect(BEDROCK_DEFAULT_MODEL_ID).toMatch(/^(global|us|eu|apac)\.anthropic\.claude-/);
+    expect(loadConfig({ MODEL_PROVIDER: 'bedrock', MODEL_ID: '  ' }).modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
+  });
+
+  it('keeps the OpenRouter default for the openrouter provider', () => {
+    expect(loadConfig({ OPENROUTER_API_KEY: SECRET, MODEL_PROVIDER: 'openrouter' }).modelId).toBe(DEFAULT_MODEL_ID);
+  });
+
   it('rejects an unknown provider', () => {
     expect(() => loadConfig({ MODEL_PROVIDER: 'nope', OPENROUTER_API_KEY: SECRET })).toThrow(/MODEL_PROVIDER/);
   });
@@ -86,4 +98,12 @@ describe('loadConfig', () => {
   it('rejects an invalid MCP URL', () => {
     expect(() => loadConfig({ OPENROUTER_API_KEY: SECRET, APIS_IO_MCP_URL: 'not a url' })).toThrow(/APIS_IO_MCP_URL/);
   });
+
+  it.each(['http://apis.io/mcp/discover', 'http://localhost:9999/mcp', 'ftp://apis.io/mcp', 'ws://apis.io/mcp'])(
+    'requires https for APIS_IO_MCP_URL (rejects %s)',
+    (url) => {
+      expect(() => loadConfig({ OPENROUTER_API_KEY: SECRET, APIS_IO_MCP_URL: url })).toThrow(ConfigError);
+      expect(() => loadConfig({ OPENROUTER_API_KEY: SECRET, APIS_IO_MCP_URL: url })).toThrow(/APIS_IO_MCP_URL.*https/);
+    },
+  );
 });

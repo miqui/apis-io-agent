@@ -12,6 +12,8 @@ import {
 const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const json = (name: string): Record<string, unknown> => JSON.parse(fixture(name)) as Record<string, unknown>;
 
+const unwrap = <T>(out: string): T => (JSON.parse(out) as { untrusted_spec_data: T }).untrusted_spec_data;
+
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 const privateLookup = async () => [{ address: '10.1.2.3', family: 4 }];
 
@@ -336,14 +338,14 @@ describe('runOpenapiInspect / openapi_inspect tool', () => {
 
   it('returns a JSON summary string without `operation`', async () => {
     const out = await runOpenapiInspect({ specUrl: url, maxOperations: 40 }, deps(fixture('petstore.json')));
-    const parsed = JSON.parse(out) as { title: string; totalOperations: number };
+    const parsed = unwrap<{ title: string; totalOperations: number }>(out);
     expect(parsed.title).toBe('Petstore');
     expect(parsed.totalOperations).toBe(5);
   });
 
   it('returns operation detail with `operation`', async () => {
     const out = await runOpenapiInspect({ specUrl: url, operation: 'getPet', maxOperations: 40 }, deps(fixture('petstore.json')));
-    expect((JSON.parse(out) as { operationId: string }).operationId).toBe('getPet');
+    expect(unwrap<{ operationId: string }>(out).operationId).toBe('getPet');
   });
 
   it('returns an error string (never throws) for unsafe URLs, bad JSON, unknown op', async () => {
@@ -365,7 +367,7 @@ describe('runOpenapiInspect / openapi_inspect tool', () => {
     const big = JSON.stringify({ openapi: '3.0.0', info: { title: 'Big', version: '1' }, paths });
     const out = await runOpenapiInspect({ specUrl: url, maxOperations: 200 }, deps(big));
     expect(out.length).toBeLessThanOrEqual(12_000);
-    const parsed = JSON.parse(out) as { truncated: boolean; totalOperations: number; operations: unknown[] };
+    const parsed = unwrap<{ truncated: boolean; totalOperations: number; operations: unknown[] }>(out);
     expect(parsed.truncated).toBe(true);
     expect(parsed.totalOperations).toBe(500);
     expect(parsed.operations.length).toBeLessThan(200);

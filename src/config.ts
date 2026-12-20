@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { APIS_IO_MCP_URL, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from './constants.js';
+import { APIS_IO_MCP_URL, BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from './constants.js';
 
 export type Provider = 'openrouter' | 'bedrock';
 
@@ -30,7 +30,7 @@ const envSchema = z.object({
   ),
   MODEL_ID: optional(z.string().trim()),
   OPENROUTER_API_KEY: optional(z.string().trim()),
-  APIS_IO_MCP_URL: optional(z.url({ error: 'must be a valid URL' })),
+  APIS_IO_MCP_URL: optional(z.url({ protocol: /^https$/, error: 'must be a valid https URL' })),
   MAX_TURNS: optional(
     z.coerce
       .number({ error: 'must be an integer between 1 and 100' })
@@ -70,7 +70,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   return {
     provider,
-    modelId: e.MODEL_ID ?? DEFAULT_MODEL_ID,
+    modelId: e.MODEL_ID ?? (provider === 'bedrock' ? BEDROCK_DEFAULT_MODEL_ID : DEFAULT_MODEL_ID),
     ...(provider === 'openrouter' && e.OPENROUTER_API_KEY ? { apiKey: e.OPENROUTER_API_KEY } : {}),
     baseUrl: OPENROUTER_BASE_URL,
     mcpUrl: e.APIS_IO_MCP_URL ?? APIS_IO_MCP_URL,

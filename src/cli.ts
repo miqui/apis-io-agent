@@ -2,12 +2,17 @@ import { createInterface } from 'node:readline/promises';
 import { createAgent, resetMemory, streamAnswer, type AgentHandle } from './agent.js';
 import { HELP_TEXT, parseArgs } from './args.js';
 import { ConfigError, loadConfig } from './config.js';
+import type { CatalogStatus } from './mcp.js';
+import { closeWithTimeout, createShutdown, installSignalHandlers } from './shutdown.js';
+
+/** Exit codes (documented in --help and the README). */
+const EXIT = { ok: 0, failed: 1, usage: 2, catalogUnavailable: 3, turnLimit: 4, interrupted: 130 } as const;
 
 const REPL_HELP = `Commands: /help  show this help | /reset  clear conversation memory | /exit  quit (or Ctrl-D)
 Anything else is sent to the agent as a question.`;
 
-/** Run one question, streaming the answer to stdout and tool names to stderr. */
-async function ask(handle: AgentHandle, prompt: string, signal: AbortSignal): Promise<boolean> {
+/** Run one question, streaming the answer to stdout and tool names to stderr. Returns the exit code it maps to. */
+async function ask(handle: AgentHandle, prompt: string, signal: AbortSignal): Promise<number> {
   let streamed = false;
   let endedWithNewline = true;
   try {
@@ -30,25 +35,31 @@ async function ask(handle: AgentHandle, prompt: string, signal: AbortSignal): Pr
     if (!endedWithNewline || !streamed) process.stdout.write('\n');
     if (result.stopReason === 'limitTurns') {
       process.stderr.write('[stopped] reached the MAX_TURNS limit; the answer above may be incomplete.\n');
-    } else if (result.stopReason === 'cancelled') {
-      process.stderr.write('[cancelled]\n');
+      return EXIT.turnLimit;
     }
-    return true;
+    if (result.stopReason === 'cancelled') {
+      process.stderr.write('[cancelled]\n');
+      return EXIT.interrupted;
+    }
+    return EXIT.ok;
   } catch (err) {
     if (streamed && !endedWithNewline) process.stdout.write('\n');
     process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
-    return false;
+    return EXIT.failed;
   }
 }
 
-async function repl(handle: AgentHandle): Promise<void> {
+/** Interactive loop. `current.controller` is the in-flight question's AbortController (shared with the signal handlers). */
+async function repl(handle: AgentHandle, shutdown: (code: number) => void, current: { controller?: AbortController }): Promise<void> {
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'apis> ' });
-  let controller: AbortController | undefined;
   rl.on('SIGINT', () => {
-    if (controller) {
-      controller.abort(); // interrupt the running question, stay in the REPL
+    const controller = current.controller;
+    if (!controller) {
+      rl.close(); // Ctrl-C at the prompt quits
+    } else if (!controller.signal.aborted) {
+      controller.abort(); // first Ctrl-C interrupts the running question and stays in the REPL
     } else {
-      rl.close();
+      shutdown(EXIT.interrupted); // the question is not winding down: leave (a further Ctrl-C exits immediately)
     }
   });
 
@@ -66,9 +77,9 @@ async function repl(handle: AgentHandle): Promise<void> {
         resetMemory(handle);
         process.stdout.write('Conversation memory cleared.\n');
       } else if (line) {
-        controller = new AbortController();
-        await ask(handle, line, controller.signal);
-        controller = undefined;
+        current.controller = new AbortController();
+        await ask(handle, line, current.controller.signal);
+        current.controller = undefined;
       }
       rl.prompt();
     }
@@ -76,6 +87,14 @@ async function repl(handle: AgentHandle): Promise<void> {
     rl.close();
   }
 }
+
+function warnCatalogUnavailable(status: CatalogStatus, continuing: string): void {
+  process.stderr.write(
+    `\n!!! WARNING: ${status.message ?? 'apis.io catalog tools are unavailable.'}\n!!! ${continuing}\n\n`,
+  );
+}
+
+let closedInTime = true;
 
 async function main(): Promise<number> {
   try {
@@ -87,11 +106,11 @@ async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
   if (args.kind === 'help') {
     process.stdout.write(HELP_TEXT);
-    return 0;
+    return EXIT.ok;
   }
   if (args.kind === 'error') {
     process.stderr.write(`${args.message}\nRun with --help for usage.\n`);
-    return 2;
+    return EXIT.usage;
   }
 
   let handle: AgentHandle;
@@ -101,44 +120,53 @@ async function main(): Promise<number> {
   } catch (err) {
     if (err instanceof ConfigError) {
       process.stderr.write(`${err.message}\n`);
-      return 1;
+      return EXIT.failed;
     }
     throw err;
   }
 
-  const close = (): Promise<void> => handle.close().catch(() => undefined);
-
-  // Always release the MCP connection, including on Ctrl-C.
-  let exiting = false;
-  const shutdown = (code: number): void => {
-    if (exiting) return;
-    exiting = true;
-    void close().finally(() => process.exit(code));
-  };
+  // Always release the MCP connection, including on Ctrl-C / SIGTERM / SIGHUP, but never hang on it:
+  // cleanup is bounded to 3s and a second signal exits immediately.
+  const shutdown = createShutdown({ close: () => handle.close(), exit: (code) => process.exit(code) });
+  const current: { controller?: AbortController } = {};
+  installSignalHandlers(process, shutdown, () => current.controller?.abort());
 
   try {
-    if (args.kind === 'ask') {
-      const controller = new AbortController();
-      process.once('SIGINT', () => {
-        controller.abort();
-        shutdown(130);
-      });
-      return (await ask(handle, args.prompt, controller.signal)) ? 0 : 1;
+    // MCP connects lazily; connect now so an unreachable server is reported loudly instead of silently
+    // leaving the agent without catalog tools.
+    const catalog = await handle.ensureCatalog();
+    if (!catalog.ok) {
+      if (args.kind === 'ask' && !args.allowOffline) {
+        process.stderr.write(`Error: ${catalog.message ?? 'apis.io catalog tools are unavailable.'} Pass --allow-offline to continue anyway.\n`);
+        return EXIT.catalogUnavailable;
+      }
+      warnCatalogUnavailable(
+        catalog,
+        args.kind === 'ask' || args.allowOffline
+          ? 'Continuing WITHOUT apis.io catalog tools (--allow-offline). Answers will NOT be grounded in catalog data.'
+          : 'The REPL will run WITHOUT apis.io catalog tools. Answers will NOT be grounded in catalog data.',
+      );
     }
-    process.on('SIGINT', () => shutdown(130)); // covers non-TTY stdin, where readline doesn't intercept Ctrl-C
-    await repl(handle);
-    return 0;
+
+    if (args.kind === 'ask') {
+      current.controller = new AbortController();
+      return await ask(handle, args.prompt, current.controller.signal);
+    }
+    await repl(handle, shutdown, current);
+    return EXIT.ok;
   } finally {
-    await close();
+    closedInTime = await closeWithTimeout(() => handle.close());
   }
 }
 
 main().then(
   (code) => {
     process.exitCode = code;
+    if (!closedInTime) process.exit(code); // a hung disconnect must not keep the process alive
   },
   (err: unknown) => {
     process.stderr.write(`Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;
+    if (!closedInTime) process.exit(1);
   },
 );

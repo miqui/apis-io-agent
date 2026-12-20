@@ -102,6 +102,88 @@ describe('streamAnswer', () => {
     handle = createAgent(loadConfig({ ...baseEnv, MAX_TURNS: '2' }), { model, mcpClient: client, extraTools: [echo] });
     const result = await streamAnswer(handle, 'loop forever', {});
     expect(result.stopReason).toBe('limitTurns');
-    expect(model.calls.length).toBeLessThanOrEqual(3);
+    expect(model.calls.length).toBe(2);
+  });
+
+  it('releases the agent when onText throws, so the next question works (I2)', async () => {
+    const model = new FakeModel([{ text: 'one' }, { text: 'two' }]);
+    const { client } = offlineMcp();
+    handle = createAgent(loadConfig(baseEnv), { model, mcpClient: client });
+    await expect(
+      streamAnswer(handle, 'q1', {
+        onText: () => {
+          throw new Error('render failed');
+        },
+      }),
+    ).rejects.toThrow('render failed');
+    const second = await streamAnswer(handle, 'q2', {});
+    expect(second.toString()).toBe('two');
+  });
+
+  it('releases the agent when onToolCall throws (I2)', async () => {
+    const model = new FakeModel([{ toolUse: { name: 'echo', input: { text: 'a' } } }, { text: 'fine' }]);
+    const { client } = offlineMcp();
+    handle = createAgent(loadConfig(baseEnv), { model, mcpClient: client, extraTools: [echo] });
+    await expect(
+      streamAnswer(handle, 'q1', {
+        onToolCall: () => {
+          throw new Error('print failed');
+        },
+      }),
+    ).rejects.toThrow('print failed');
+    const second = await streamAnswer(handle, 'q2', {});
+    expect(second.toString().length).toBeGreaterThan(0);
+  });
+});
+
+describe('tool result cap', () => {
+  const huge = tool({
+    name: 'huge',
+    description: 'Returns a giant payload',
+    inputSchema: z.object({}),
+    callback: () => ({ blob: 'y'.repeat(120_000) }),
+  });
+
+  it('caps oversized tool results before they reach the model, with a truncation marker', async () => {
+    const model = new FakeModel([{ toolUse: { name: 'huge', input: {} } }, { text: 'ok' }]);
+    const { client } = offlineMcp();
+    handle = createAgent(loadConfig(baseEnv), { model, mcpClient: client, extraTools: [huge] });
+    await streamAnswer(handle, 'go', {});
+    const second = model.calls[1]?.messages ?? [];
+    const toolResultMsg = second[second.length - 1];
+    const blocks = JSON.stringify(toolResultMsg);
+    expect(blocks.length).toBeLessThan(31_500);
+    expect(blocks).toContain('truncated');
+    expect(blocks).toContain('refine your query');
+  });
+
+  it('honours a configurable cap and leaves small results alone', async () => {
+    const model = new FakeModel([{ toolUse: { name: 'echo', input: { text: 'small' } } }, { text: 'ok' }]);
+    const { client } = offlineMcp();
+    handle = createAgent(loadConfig(baseEnv), { model, mcpClient: client, extraTools: [echo], maxToolResultChars: 5 });
+    await streamAnswer(handle, 'go', {});
+    const second = model.calls[1]?.messages ?? [];
+    const blocks = JSON.stringify(second[second.length - 1]);
+    expect(blocks).toContain('truncated');
+  });
+});
+
+describe('ensureCatalog (I3)', () => {
+  it('reports not ok with a message when no catalog tools are available (stubbed unreachable client)', async () => {
+    const { client } = offlineMcp();
+    vi.spyOn(client, 'connectionState', 'get').mockReturnValue('failed');
+    handle = createAgent(loadConfig(baseEnv), { model: new FakeModel([{ text: 'x' }]), mcpClient: client });
+    const status = await handle.ensureCatalog();
+    expect(status.ok).toBe(false);
+    expect(status.connectionState).toBe('failed');
+    expect(status.message).toMatch(/unreachable/i);
+  });
+
+  it('reports ok when allowlisted catalog tools are registered', async () => {
+    const { client } = offlineMcp();
+    const fakeCatalogTool = tool({ name: 'apis_io_search', description: 'stub', inputSchema: z.object({}), callback: () => ({}) });
+    vi.spyOn(client, 'connectionState', 'get').mockReturnValue('connected');
+    handle = createAgent(loadConfig(baseEnv), { model: new FakeModel([{ text: 'x' }]), mcpClient: client, extraTools: [fakeCatalogTool] });
+    expect(await handle.ensureCatalog()).toMatchObject({ ok: true, toolCount: 1 });
   });
 });

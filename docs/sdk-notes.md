@@ -13,6 +13,7 @@ was exercised against a real model (no API key was used); model-call behaviour i
 | `openai` | 6.49.0 | Optional peer (`^6.45.0`) needed by `@strands-agents/sdk/models/openai` |
 | `zod` | 4.6.7 | Peer `^4.5.4` — **Zod 4**, used by `tool()` |
 | `yaml` | 2.9.1 | direct dep of this repo (the SDK also depends on it) |
+| `undici` | 7.30.5 | direct dep: `openapi_inspect` fetches through an undici `Agent` with a connect-time DNS guard (`connect.lookup`). Its own `fetch` is used with that dispatcher (Node's built-in fetch bundles a different undici major, so don't mix). v7 supports Node >= 20.18; v8 needs >= 22.19, above this repo's `engines`. |
 
 `@modelcontextprotocol/client` is installed explicitly (pinned) in `package.json` even though npm would auto-install the peer.
 
@@ -107,7 +108,7 @@ Names: `apis_io_search` ("START HERE" federated search; all params optional: `q`
 `get_provider_onboarding`, `find_similar_providers`, `find_similar_apis`, `find_agents`, `find_vcs`, `get_vc`, `vc_portfolio`, `find_investors`, `submit_feedback` (req `problem`), `report_correction` (req `slug`, `wrong`).
 
 **Caveat for "read-only" claims:** `submit_feedback` and `report_correction` are write-ish (they send reports to a human at apis.io). Use `toolFilters.rejected: ['submit_feedback', 'report_correction']` or an `allowed` list to keep the agent strictly read-only.
-Every tool takes an optional `context` string. `get_prices` is free.
+Every tool takes an optional `context` string. `get_prices` is free (and is on this repo's allowlist). Verified live 2026-12-20 (47 tools listed that day): `find_apis`/`find_providers`/`get_provider` take `fields` (array of top-level keys) and `view` (`summary`|`full`, default summary); `get_provider_apis` takes `fields`; `get_api`/`get_openapi`/`get_provider_apis`/`find_artifacts` take `include: ["content"]` (inlines artifact bodies; huge); `find_artifacts` requires `type` (plural: `openapis`, `mcp`, `asyncapis`, ...). The system prompt relies on these names and `npm run smoke` checks them.
 
 ## Agent
 
@@ -176,7 +177,9 @@ while (!next.done) {
 const result = next.value; // AgentResult
 ```
 
-Hooks alternative: `agent.addHook(BeforeToolCallEvent, (e) => {...})` returns a cleanup fn.
+Hooks alternative: `agent.addHook(BeforeToolCallEvent, (e) => {...})` returns a cleanup fn. **Rewriting tool results:** `AfterToolCallEvent.result` is a mutable `ToolResultBlock`; assigning `event.result = event.result.with({ content })` replaces what enters the conversation history. This repo uses it (`src/result-cap.ts`) to cap MCP results at ~30K characters. Tool results from MCP arrive as `TextBlock`s (`.text`); local tools returning objects arrive as `JsonBlock`s (`.json`). **(verified in `.d.ts` + a unit test with a fake model)**
+
+**Handler exceptions:** if code consuming `agent.stream()` throws mid-iteration without closing the generator, the SDK keeps its invocation lock and the next call fails with `ConcurrentInvocationError`. Call `gen.return()` in a `finally` (see `streamAnswer`).
 
 ### Conversation memory
 

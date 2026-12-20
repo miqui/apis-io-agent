@@ -2,7 +2,7 @@ import { BedrockModel } from '@strands-agents/sdk';
 import { OpenAIModel } from '@strands-agents/sdk/models/openai';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { OPENROUTER_BASE_URL } from '../src/constants.js';
+import { BEDROCK_DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
 import { createModel } from '../src/model.js';
 
 describe('createModel', () => {
@@ -32,5 +32,10 @@ describe('createModel', () => {
     );
     expect(model).toBeInstanceOf(BedrockModel);
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-sonnet-4-6');
+  });
+
+  it('uses the Bedrock-specific default id (not the OpenRouter id) when MODEL_ID is unset', () => {
+    const model = createModel(loadConfig({ MODEL_PROVIDER: 'bedrock' }));
+    expect(model.getConfig().modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
   });
 });

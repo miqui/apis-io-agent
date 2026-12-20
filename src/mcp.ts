@@ -28,6 +28,7 @@ export const ALLOWED_TOOLS: readonly string[] = [
   'get_tag',
   'find_artifacts',
   'get_playground_apis',
+  'get_prices', // free: what paid calls cost (verified live; useful when explaining paywalled results)
 ];
 
 /** Tools that must never be reachable by the agent (write / report / registration). */
@@ -49,4 +50,30 @@ export function createApisIoMcpClient(opts: { url?: string } = {}): McpClient {
     toolFilters: { allowed: [...ALLOWED_TOOLS], rejected: [...FORBIDDEN_TOOLS] },
     continueOnError: true,
   });
+}
+
+export interface CatalogStatus {
+  ok: boolean;
+  connectionState: string;
+  /** How many allowlisted catalog tools the agent actually has. */
+  toolCount: number;
+  /** Human-readable explanation when `ok` is false. */
+  message?: string;
+}
+
+/**
+ * `continueOnError` makes an unreachable MCP server silent: the client goes to state `failed` and lists no
+ * tools, and the agent would run with only `openapi_inspect`. Call this after `agent.initialize()` to notice.
+ */
+export function assessCatalog(client: { connectionState: string }, toolNames: readonly string[], url?: string): CatalogStatus {
+  const allowed = new Set(ALLOWED_TOOLS);
+  const toolCount = toolNames.filter((n) => allowed.has(n)).length;
+  const connectionState = client.connectionState;
+  if (connectionState !== 'failed' && toolCount > 0) return { ok: true, connectionState, toolCount };
+  const where = url ? ` (${url})` : '';
+  const message =
+    connectionState === 'failed'
+      ? `The apis.io MCP server${where} is unreachable (connection failed). The agent has NO apis.io catalog tools, so it cannot ground answers in catalog data.`
+      : `The apis.io MCP server${where} exposed no apis.io catalog tools (connection state: ${connectionState}). The agent cannot ground answers in catalog data.`;
+  return { ok: false, connectionState, toolCount, message };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { APIS_IO_MCP_URL, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
+import { APIS_IO_MCP_URL, BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
 
 describe('constants', () => {
   it('points at the apis.io Streamable-HTTP MCP endpoint over https', () => {
@@ -16,5 +16,10 @@ describe('constants', () => {
   it('defaults to an OpenRouter-style provider/model id', () => {
     expect(DEFAULT_MODEL_ID).toBe('anthropic/claude-sonnet-5.5');
     expect(DEFAULT_MODEL_ID).toMatch(/^[\w.-]+\/[\w.-]+$/);
+  });
+
+  it('has a separate Bedrock-style default model id', () => {
+    expect(BEDROCK_DEFAULT_MODEL_ID).toMatch(/^(global|us|eu|apac)\.anthropic\.claude-[\w.-]+$/);
+    expect(BEDROCK_DEFAULT_MODEL_ID).not.toBe(DEFAULT_MODEL_ID);
   });
 });
