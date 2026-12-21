@@ -1,14 +1,13 @@
 import { z } from 'zod';
-import { APIS_IO_MCP_URL, BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from './constants.js';
-
-export type Provider = 'openrouter' | 'bedrock';
+import { APIS_IO_MCP_URL, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from './constants.js';
 
 export interface AppConfig {
-  provider: Provider;
+  /** The only supported model provider. */
+  provider: 'openrouter';
   modelId: string;
-  /** OpenRouter API key (openrouter provider only). Never log this. */
-  apiKey?: string;
-  /** OpenAI-compatible base URL (openrouter provider). */
+  /** OpenRouter API key. Never log this. */
+  apiKey: string;
+  /** OpenRouter's OpenAI-compatible base URL. */
   baseUrl: string;
   mcpUrl: string;
   maxTurns: number;
@@ -25,9 +24,8 @@ const optional = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), schema.optional());
 
 const envSchema = z.object({
-  MODEL_PROVIDER: optional(
-    z.enum(['openrouter', 'bedrock'], { error: 'must be "openrouter" or "bedrock"' }),
-  ),
+  // Accepted only so an old setting fails loudly instead of being silently ignored.
+  MODEL_PROVIDER: optional(z.literal('openrouter', { error: 'only openrouter is supported (unset MODEL_PROVIDER or set it to "openrouter")' })),
   MODEL_ID: optional(z.string().trim()),
   OPENROUTER_API_KEY: optional(z.string().trim()),
   APIS_IO_MCP_URL: optional(z.url({ protocol: /^https$/, error: 'must be a valid https URL' })),
@@ -48,7 +46,6 @@ const MISSING_KEY_MESSAGE = [
   'Create a key at https://openrouter.ai/keys, then run:',
   '  export OPENROUTER_API_KEY=<your key>',
   '(or put OPENROUTER_API_KEY=<your key> in a .env file in the current directory).',
-  'To use AWS Bedrock instead: export MODEL_PROVIDER=bedrock',
 ].join('\n');
 
 /**
@@ -62,16 +59,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new ConfigError(`Invalid configuration:\n${lines.join('\n')}`);
   }
   const e = parsed.data;
-  const provider: Provider = e.MODEL_PROVIDER ?? 'openrouter';
-
-  if (provider === 'openrouter' && !e.OPENROUTER_API_KEY) {
-    throw new ConfigError(MISSING_KEY_MESSAGE);
-  }
+  if (!e.OPENROUTER_API_KEY) throw new ConfigError(MISSING_KEY_MESSAGE);
 
   return {
-    provider,
-    modelId: e.MODEL_ID ?? (provider === 'bedrock' ? BEDROCK_DEFAULT_MODEL_ID : DEFAULT_MODEL_ID),
-    ...(provider === 'openrouter' && e.OPENROUTER_API_KEY ? { apiKey: e.OPENROUTER_API_KEY } : {}),
+    provider: 'openrouter',
+    modelId: e.MODEL_ID ?? DEFAULT_MODEL_ID,
+    apiKey: e.OPENROUTER_API_KEY,
     baseUrl: OPENROUTER_BASE_URL,
     mcpUrl: e.APIS_IO_MCP_URL ?? APIS_IO_MCP_URL,
     maxTurns: e.MAX_TURNS ?? 12,

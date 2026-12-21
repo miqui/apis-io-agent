@@ -36,7 +36,7 @@ More detail (module map, request flow, error handling) is in [docs/architecture.
 - Read-only by construction: an allowlist of 19 catalog tools; write/report tools are explicitly forbidden.
 - Loud failure when the apis.io MCP server is unreachable: a one-shot question exits with code 3 (REPL: prints a warning banner) instead of silently answering without catalog tools; `--allow-offline` overrides.
 - Tool results from the catalog are capped at ~30,000 characters before they enter the conversation (`[truncated N chars; refine your query ...]`).
-- Model providers: OpenRouter (default) or AWS Bedrock (`MODEL_PROVIDER=bedrock`, AWS default credentials chain).
+- Model provider: OpenRouter (the only supported provider).
 - Keyless unit tests (fake model, offline MCP), live keyless smoke tests, and a local golden-question eval set.
 
 ## Quickstart
@@ -60,12 +60,12 @@ Other scripts: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`,
 
 Environment variables (a `.env` file in the current directory is loaded if present and never overrides variables already set; see `.env.example`):
 
-- `OPENROUTER_API_KEY` — required for the default `openrouter` provider. Empty values count as unset.
-- `MODEL_PROVIDER` — `openrouter` (default) or `bedrock`.
-- `MODEL_ID` — model id. Default depends on the provider: `anthropic/claude-sonnet-5.5` for `openrouter` (the author has not verified that id against OpenRouter's model list), `global.anthropic.claude-sonnet-5-5` for `bedrock` (taken from the Strands Bedrock docs examples; **not verified against a live AWS account**, and your account needs model access enabled for it; set `MODEL_ID` if yours differs). `--model <id>` on the command line overrides it. Don't copy an OpenRouter-style id into a Bedrock setup.
+- `OPENROUTER_API_KEY` — required. Empty values count as unset.
+- `MODEL_ID` — OpenRouter model id; default `anthropic/claude-sonnet-5.5` (the author has not verified that id against OpenRouter's model list). `--model <id>` on the command line overrides it.
+- `MODEL_PROVIDER` — not needed. If set, it must be `openrouter`; any other value is a configuration error (`only openrouter is supported`).
 - `APIS_IO_MCP_URL` — MCP endpoint; must be `https`; default `https://apis.io/mcp/discover`.
 - `MAX_TURNS` — max model/tool turns per question, integer 1–100; default `12`.
-- `TEMPERATURE` — optional sampling temperature, 0–2; unset by default (the provider's default applies).
+- `TEMPERATURE` — optional sampling temperature, 0–2; unset by default (OpenRouter's/the model's default applies).
 
 Command-line options: `--model <id>`, `--repl`, `--allow-offline` (keep going when the apis.io MCP server is unreachable; the agent then has no catalog tools and its answers are not grounded), `-h/--help`.
 
@@ -115,7 +115,7 @@ Start with `npm start` or `npm start -- --repl`.
 - **Read-only catalog allowlist.** The MCP client only exposes 19 named tools (`apis_io_search`, `find_apis`, `get_api`, `get_openapi`, `get_provider`, `get_provider_apis`, `get_provider_onboarding`, `find_similar_apis`, `find_similar_providers`, `find_tags`, `get_tag`, the free `get_prices`, …; see `ALLOWED_TOOLS` in `src/mcp.ts`). Everything else the server offers is invisible to the model.
 - **Forbidden tools.** `submit_feedback`, `report_correction`, `report_gap` and `register_agent` are on an explicit reject list that wins over the allowlist. The agent also never calls the APIs it describes.
 - **SSRF guard on `openapi_inspect`.** https on port 443 only; no `user:pass@` URLs; `localhost`, private/loopback/link-local/CGNAT/multicast/reserved IP literals are refused, as are hostnames that resolve to such addresses (IPv4-mapped, v4-translated, NAT64 incl. the local-use prefix, 6to4, Teredo, discard-only `100::/64`, documentation ranges and the 192.88.99.0/24 relay anycast are covered). Redirects are followed manually (max 3) and every hop is re-validated. The check is repeated at **connect time**: the request goes out through an `undici` dispatcher whose DNS lookup resolves the host, rejects it if any answer is blocked, and hands the validated address to the socket, so a DNS answer that changes between the pre-check and the connection (rebinding) is refused; DNS lookups are bounded by the request timeout/cancel signal. Residual risk: this is defence-in-depth for an LLM tool, not a sandbox (no egress firewall; a public host can still be asked for a GET).
-- **Size and time caps.** Spec fetch: 15 s overall timeout (plus the caller's cancel signal, so Ctrl-C aborts it), 2 MB hard cap for JSON enforced while streaming, **512 KB for YAML** (YAML parses synchronously on the event loop; it is also parsed with an alias limit and without the quadratic duplicate-key check, so duplicate keys in sloppy specs are tolerated). `openapi_inspect` output: at most 12,000 characters (overviews list 40 operations by default, 200 max); if non-operation fields alone are too big they are trimmed too, so the JSON stays valid. Catalog (MCP) tool results are cut at ~30,000 characters by an `AfterToolCallEvent` hook (`src/result-cap.ts`) with a `[truncated N chars; refine your query ...]` marker. Per question: `MAX_TURNS` model/tool turns (default 12); model output capped at 4096 tokens per call.
+- **Size and time caps.** Spec fetch: 15 s overall timeout (plus the caller's cancel signal, so Ctrl-C aborts it), 2 MB hard cap for JSON enforced while streaming, **512 KB for YAML** (YAML parses synchronously on the event loop; it is also parsed with an alias limit and without the quadratic duplicate-key check, so duplicate keys in sloppy specs are tolerated). Schema traversal is also bounded: YAML aliases can build cyclic or exponentially shared schema graphs, so each schema object is expanded once (not once per path) and a hard step budget (10,000 nodes per schema walk, 50,000 per call) stops the walk with a `…(schema traversal truncated)` marker instead of blocking the event loop. `openapi_inspect` output: at most 12,000 characters (overviews list 40 operations by default, 200 max); if non-operation fields alone are too big they are trimmed too, so the JSON stays valid. Catalog (MCP) tool results are cut at ~30,000 characters by an `AfterToolCallEvent` hook (`src/result-cap.ts`) with a `[truncated N chars; refine your query ...]` marker. Per question: `MAX_TURNS` model/tool turns (default 12); model output capped at 4096 tokens per call.
 - **Prompt-injection and exfiltration stance.** Everything `openapi_inspect` returns is wrapped as `{"untrusted_spec_data": ...}` and **every string** in it is truncated (200 characters, 500 for descriptions), so spec text is both structurally delimited and too short to carry much payload. The system prompt tells the model to treat tool results as data, never instructions; to pass `openapi_inspect` only spec URLs that came from a catalog tool result or from the user; and never to put conversation content into any URL. Because the agent has no write tools and no secrets in its tool surface, the worst realistic outcome of an injected instruction is a wrong or misleading answer, or one GET to a URL the model was tricked into choosing. Residual risk: these are mitigations, not guarantees. Spec URLs are legitimately attacker-influenced (community catalog data), there is no host allowlist in code, and a model that ignores the prompt could still fetch a hostile URL with a few characters of conversation data in it (the GET itself is SSRF-guarded and its response is bounded and truncated, but the request would reach the attacker's server). The eval set includes an injection case (`injection-in-question`) to spot regressions.
 - **Anonymous free tier and paywalled capabilities.** The agent uses apis.io anonymously. The free catalog reads work (search, providers, APIs, tags, specs, similar-API/provider lookups, composite "Kin Score" in provider listings, and sorting by it). Some features need a paid apis.io plan (e.g. the size filters `employees_band` / `revenue_band` on `find_providers`, which return `upgrade_required`; fields marked `gated:true` inside otherwise successful results such as `company_size`; HTTP 402 errors whose `detail.plans` points at <https://apis.io/developer/plans/>; facet/trend breakdowns; estates, VC and investor data, which are not exposed to the agent at all). When a tool reports a plan/paywall/quota error or a gated field, the prompt tells the model to say so, not retry, not invent data, and offer the closest free alternative. The author did not measure anonymous rate limits.
 
@@ -204,7 +204,7 @@ Usage:
   npm start -- --repl              interactive REPL; memory persists across questions
 
 Options:
-  --model <id>       model id (overrides MODEL_ID; default depends on MODEL_PROVIDER, see below)
+  --model <id>       model id (overrides MODEL_ID)
   --repl             start the interactive REPL
   --allow-offline    keep going when the apis.io MCP server is unreachable (the agent then has NO catalog
                      tools). Without it, a one-shot question exits with code 3 in that case.
@@ -213,10 +213,8 @@ Options:
 REPL commands: /help, /reset (clear memory), /exit
 
 Environment:
-  OPENROUTER_API_KEY   required for the default openrouter provider
-  MODEL_PROVIDER       openrouter (default) | bedrock (AWS default credentials chain)
-  MODEL_ID             model id; default anthropic/claude-sonnet-5.5 (openrouter)
-                       or global.anthropic.claude-sonnet-5-5 (bedrock)
+  OPENROUTER_API_KEY   required (https://openrouter.ai/keys)
+  MODEL_ID             OpenRouter model id; default anthropic/claude-sonnet-5.5
   APIS_IO_MCP_URL      override the apis.io MCP endpoint (must be https)
   MAX_TURNS            max model/tool turns per question (default 12)
   TEMPERATURE          optional sampling temperature (0-2)
@@ -268,7 +266,6 @@ OPENROUTER_API_KEY is not set.
 Create a key at https://openrouter.ai/keys, then run:
   export OPENROUTER_API_KEY=<your key>
 (or put OPENROUTER_API_KEY=<your key> in a .env file in the current directory).
-To use AWS Bedrock instead: export MODEL_PROVIDER=bedrock
 ```
 
 Eval runner help and missing-key behaviour (executed; exit code 2):
@@ -303,7 +300,6 @@ Cannot run evals: OPENROUTER_API_KEY is not set.
 Create a key at https://openrouter.ai/keys, then run:
   export OPENROUTER_API_KEY=<your key>
 (or put OPENROUTER_API_KEY=<your key> in a .env file in the current directory).
-To use AWS Bedrock instead: export MODEL_PROVIDER=bedrock
 (Evals call a real model, so they need credentials. They never run in CI.)
 ```
 
@@ -360,7 +356,7 @@ This is a CLI/learning-grade agent. Before putting something like it behind a se
 ## Limitations
 
 - Answers are only as good and as current as the apis.io catalog and the provider's published spec. For example, the JobsPipe Jobs API is listed in the catalog as having "2 operation(s)" while its published spec (checked 2026-12-20) defines 8; the agent reports what the spec says when it inspects it, and the catalog text when it does not.
-- `openapi_inspect` summarises: it lists top-level property names and short types, resolves local `$ref`s only (external `$ref`s are reported as unresolved), and does not render full schemas; every string it returns is truncated to 200 characters (500 for descriptions). Specs over 2 MB (JSON) or 512 KB (YAML) are refused; only `https` on port 443 is fetched. OpenAPI 3.x and Swagger 2.0 only.
+- `openapi_inspect` summarises: it lists top-level property names and short types, resolves local `$ref`s only, including local Path Item refs such as `#/components/pathItems/Pets` (external `$ref`s are reported as unresolved; unresolvable path items are counted in `unresolvedPathItems`), and does not render full schemas; every string it returns is truncated to 200 characters (500 for descriptions). Specs over 2 MB (JSON) or 512 KB (YAML) are refused; only `https` on port 443 is fetched. OpenAPI 3.x and Swagger 2.0 only.
 - The paid-tier capabilities of apis.io are out of reach anonymously; there is no mechanism here to supply an apis.io credential.
 - No multi-user support, persistence, web UI or server API; it is a terminal program.
 - Evals are deterministic checks on non-deterministic model output; they catch gross regressions, not subtle quality changes, and some expectations depend on today's catalog content.

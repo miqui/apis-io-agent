@@ -1,4 +1,4 @@
-import { BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID } from './constants.js';
+import { DEFAULT_MODEL_ID } from './constants.js';
 
 export const HELP_TEXT = `apis-io-agent - ask questions about the APIs catalogued on apis.io
 
@@ -8,7 +8,7 @@ Usage:
   npm start -- --repl              interactive REPL; memory persists across questions
 
 Options:
-  --model <id>       model id (overrides MODEL_ID; default depends on MODEL_PROVIDER, see below)
+  --model <id>       model id (overrides MODEL_ID)
   --repl             start the interactive REPL
   --allow-offline    keep going when the apis.io MCP server is unreachable (the agent then has NO catalog
                      tools). Without it, a one-shot question exits with code 3 in that case.
@@ -17,10 +17,8 @@ Options:
 REPL commands: /help, /reset (clear memory), /exit
 
 Environment:
-  OPENROUTER_API_KEY   required for the default openrouter provider
-  MODEL_PROVIDER       openrouter (default) | bedrock (AWS default credentials chain)
-  MODEL_ID             model id; default ${DEFAULT_MODEL_ID} (openrouter)
-                       or ${BEDROCK_DEFAULT_MODEL_ID} (bedrock)
+  OPENROUTER_API_KEY   required (https://openrouter.ai/keys)
+  MODEL_ID             OpenRouter model id; default ${DEFAULT_MODEL_ID}
   APIS_IO_MCP_URL      override the apis.io MCP endpoint (must be https)
   MAX_TURNS            max model/tool turns per question (default 12)
   TEMPERATURE          optional sampling temperature (0-2)

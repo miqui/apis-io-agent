@@ -3,6 +3,7 @@ import { createAgent, resetMemory, streamAnswer, type AgentHandle } from './agen
 import { HELP_TEXT, parseArgs } from './args.js';
 import { ConfigError, loadConfig } from './config.js';
 import type { CatalogStatus } from './mcp.js';
+import { runReplLoop } from './repl.js';
 import { closeWithTimeout, createShutdown, installSignalHandlers } from './shutdown.js';
 
 /** Exit codes (documented in --help and the README). */
@@ -66,26 +67,23 @@ async function repl(handle: AgentHandle, shutdown: (code: number) => void, curre
   if (process.stdin.isTTY) {
     process.stdout.write(`apis-io-agent REPL - ask about APIs on apis.io.\n${REPL_HELP}\n`);
   }
-  rl.prompt();
-  try {
-    for await (const raw of rl) {
-      const line = raw.trim();
-      if (line === '/exit' || line === '/quit') break;
-      if (line === '/help') {
-        process.stdout.write(`${REPL_HELP}\n`);
-      } else if (line === '/reset') {
-        resetMemory(handle);
-        process.stdout.write('Conversation memory cleared.\n');
-      } else if (line) {
-        current.controller = new AbortController();
+  await runReplLoop(rl, async (line) => {
+    if (line === '/exit' || line === '/quit') return 'exit';
+    if (line === '/help') {
+      process.stdout.write(`${REPL_HELP}\n`);
+    } else if (line === '/reset') {
+      resetMemory(handle);
+      process.stdout.write('Conversation memory cleared.\n');
+    } else {
+      current.controller = new AbortController();
+      try {
         await ask(handle, line, current.controller.signal);
+      } finally {
         current.controller = undefined;
       }
-      rl.prompt();
     }
-  } finally {
-    rl.close();
-  }
+    return undefined;
+  });
 }
 
 function warnCatalogUnavailable(status: CatalogStatus, continuing: string): void {
