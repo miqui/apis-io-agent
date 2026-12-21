@@ -1,0 +1,32 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Legacy Orders", "version": "0.9" },
+  "host": "api.legacy.example.com",
+  "basePath": "/v2",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "securityDefinitions": { "basic": { "type": "basic" }, "key": { "type": "apiKey", "in": "query", "name": "k" } },
+  "security": [{ "key": [] }],
+  "tags": [{ "name": "orders" }],
+  "paths": {
+    "/orders": {
+      "get": {
+        "operationId": "listOrders",
+        "summary": "List orders",
+        "tags": ["orders"],
+        "parameters": [{ "name": "page", "in": "query", "type": "integer", "required": false }],
+        "responses": { "200": { "description": "ok", "schema": { "type": "array", "items": { "$ref": "#/definitions/Order" } } } }
+      },
+      "post": {
+        "operationId": "createOrder",
+        "summary": "Create order",
+        "tags": ["orders"],
+        "parameters": [{ "name": "body", "in": "body", "required": true, "schema": { "$ref": "#/definitions/Order" } }],
+        "responses": { "201": { "description": "created" } }
+      }
+    }
+  },
+  "definitions": {
+    "Order": { "type": "object", "properties": { "id": { "type": "string" }, "total": { "type": "number" } } }
+  }
+}
