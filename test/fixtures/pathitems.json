@@ -1,0 +1,23 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Path items", "version": "1" },
+  "paths": {
+    "/pets": { "$ref": "#/components/pathItems/Pets" },
+    "/animals": { "$ref": "#/components/pathItems/PetsAlias" },
+    "/loop": { "$ref": "#/components/pathItems/L1" },
+    "/remote": { "$ref": "https://evil.example.com/paths.json#/Pets" },
+    "/inline": { "get": { "operationId": "inlineGet", "responses": { "200": { "description": "ok" } } } }
+  },
+  "components": {
+    "pathItems": {
+      "Pets": {
+        "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }],
+        "get": { "operationId": "listPets", "summary": "List pets", "responses": { "200": { "description": "ok" } } },
+        "post": { "operationId": "createPet", "responses": { "201": { "description": "created" } } }
+      },
+      "PetsAlias": { "$ref": "#/components/pathItems/Pets" },
+      "L1": { "$ref": "#/components/pathItems/L2" },
+      "L2": { "$ref": "#/components/pathItems/L1" }
+    }
+  }
+}

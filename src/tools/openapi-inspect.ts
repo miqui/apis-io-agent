@@ -21,6 +21,15 @@ export const MAX_MAX_OPERATIONS = 200;
 const MAX_REF_DEPTH = 32; // length of a $ref -> $ref -> ... chain we are willing to follow
 const MAX_SCHEMA_DEPTH = 8; // allOf/oneOf/anyOf nesting we are willing to walk
 const MAX_ARRAY_DEPTH = 3; // array<array<...>> rendering
+/**
+ * Schema graphs can be cyclic or exponentially shared (YAML aliases make `&s {allOf: [*s, *s, ...]}` legal), so every
+ * walk is bounded twice: each schema OBJECT is expanded once per depth level (not once per path), and a hard step budget
+ * stops the walk cleanly (with a truncated marker) no matter what the graph looks like.
+ */
+const MAX_TRAVERSAL_STEPS = 10_000; // per schema walk
+const MAX_TOTAL_TRAVERSAL_STEPS = 50_000; // per describeOperation call, shared by all its walks
+const MAX_CLIP_NODES = 20_000; // objects/arrays visited when sanitising output
+const TRAVERSAL_TRUNCATED = '…(schema traversal truncated)';
 const MAX_PROPERTY_NAMES = 100;
 const DESCRIPTION_CHARS = 500;
 const FIELD_CHARS = 200; // every other string that comes out of a spec
@@ -458,11 +467,28 @@ function truncateText(text: string, max: number): string {
  * keys, since spec-controlled maps like security requirements use names as keys) is capped at 200 chars, and
  * `description` fields at 500. Short strings cannot carry much of a payload.
  */
-function clipDeep(v: unknown, key = ''): unknown {
+export function clipDeep(v: unknown): unknown {
+  return clipNode(v, '', { nodes: 0, ancestors: new Set<object>() });
+}
+
+interface ClipState {
+  nodes: number;
+  ancestors: Set<object>;
+}
+
+function clipNode(v: unknown, key: string, st: ClipState): unknown {
   if (typeof v === 'string') return truncateText(v, key === 'description' ? DESCRIPTION_CHARS : FIELD_CHARS);
-  if (Array.isArray(v)) return v.map((x) => clipDeep(x, key));
-  if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [truncateText(k, FIELD_CHARS), clipDeep(x, k)]));
-  return v;
+  if (typeof v !== 'object' || v === null) return v;
+  // Values here are normally fresh trees, but guard anyway: a shared/cyclic graph must not blow up or loop.
+  if (st.ancestors.has(v)) return '(circular)';
+  if (++st.nodes > MAX_CLIP_NODES) return '(truncated)';
+  st.ancestors.add(v);
+  try {
+    if (Array.isArray(v)) return v.map((x) => clipNode(x, key, st));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [truncateText(k, FIELD_CHARS), clipNode(x, k, st)]));
+  } finally {
+    st.ancestors.delete(v);
+  }
 }
 
 /** Security requirement objects come straight from the spec: keep only `{ schemeName: [scope strings] }`, bounded. */
@@ -538,36 +564,62 @@ function schemaType(spec: unknown, schema: unknown, arrayDepth = 0): string {
   return type;
 }
 
-/** Collects top-level property names, merging allOf/oneOf/anyOf, with a cycle guard across $refs. */
-function collectProperties(spec: unknown, schema: unknown, names: Set<string>, seenRefs: Set<string>, depth: number): void {
-  if (depth > MAX_SCHEMA_DEPTH) return;
-  if (isRecord(schema) && typeof schema.$ref === 'string') {
-    if (seenRefs.has(schema.$ref)) return;
-    seenRefs.add(schema.$ref);
+/** Step budget shared by every schema walk of one tool call. */
+interface TraversalBudget {
+  remaining: number;
+}
+
+const newBudget = (): TraversalBudget => ({ remaining: MAX_TOTAL_TRAVERSAL_STEPS });
+
+interface SchemaWalk {
+  budget: TraversalBudget;
+  steps: number;
+  truncated: boolean;
+  /** Schema object -> shallowest depth it was expanded at. An object is only re-expanded when reached shallower. */
+  expanded: Map<object, number>;
+}
+
+/**
+ * Collects top-level property names, merging allOf/oneOf/anyOf. Guards: each schema object is expanded once (so $ref
+ * cycles AND YAML-alias cycles / shared DAGs cost O(nodes), not O(paths)), depth is capped, and a hard step budget
+ * stops the walk with `walk.truncated` set instead of throwing.
+ */
+function collectProperties(spec: unknown, schema: unknown, names: Set<string>, walk: SchemaWalk, depth: number): void {
+  if (walk.truncated || depth > MAX_SCHEMA_DEPTH) return;
+  if (walk.steps >= MAX_TRAVERSAL_STEPS || walk.budget.remaining <= 0) {
+    walk.truncated = true;
+    return;
   }
+  walk.steps++;
+  walk.budget.remaining--;
   const r = resolveRef(spec, schema);
   if (r.problem !== undefined || !isRecord(r.value)) return;
   const s = r.value;
+  const seenAt = walk.expanded.get(s);
+  if (seenAt !== undefined && seenAt <= depth) return;
+  walk.expanded.set(s, depth);
   if (s.type === 'array' && s.items !== undefined) {
-    collectProperties(spec, s.items, names, seenRefs, depth + 1);
+    collectProperties(spec, s.items, names, walk, depth + 1);
     return;
   }
   for (const key of Object.keys(asRecord(s.properties))) names.add(key);
   for (const group of [s.allOf, s.oneOf, s.anyOf]) {
-    for (const sub of asArray(group)) collectProperties(spec, sub, names, seenRefs, depth + 1);
+    for (const sub of asArray(group)) collectProperties(spec, sub, names, walk, depth + 1);
   }
 }
 
-function propertyNames(spec: unknown, schema: unknown): string[] | undefined {
+function propertyNames(spec: unknown, schema: unknown, budget: TraversalBudget): string[] | undefined {
   const names = new Set<string>();
-  collectProperties(spec, schema, names, new Set(), 0);
-  if (names.size === 0) return undefined;
+  const walk: SchemaWalk = { budget, steps: 0, truncated: false, expanded: new Map() };
+  collectProperties(spec, schema, names, walk, 0);
+  if (names.size === 0 && !walk.truncated) return undefined;
   const all = [...names];
-  return all.length > MAX_PROPERTY_NAMES ? [...all.slice(0, MAX_PROPERTY_NAMES), `…(+${all.length - MAX_PROPERTY_NAMES} more)`] : all;
+  const shown = all.length > MAX_PROPERTY_NAMES ? [...all.slice(0, MAX_PROPERTY_NAMES), `…(+${all.length - MAX_PROPERTY_NAMES} more)`] : all;
+  return walk.truncated ? [...shown, TRAVERSAL_TRUNCATED] : shown;
 }
 
-function bodyContentEntry(spec: unknown, contentType: string, schema: unknown): Obj {
-  const properties = schema === undefined ? undefined : propertyNames(spec, schema);
+function bodyContentEntry(spec: unknown, contentType: string, schema: unknown, budget: TraversalBudget): Obj {
+  const properties = schema === undefined ? undefined : propertyNames(spec, schema, budget);
   return {
     contentType,
     type: schema === undefined ? 'unknown' : schemaType(spec, schema),
@@ -595,16 +647,29 @@ interface OperationRef {
   pathItem: Obj;
 }
 
-function listOperations(spec: Obj): OperationRef[] {
+/**
+ * Lists operations. A Path Item that is a LOCAL `$ref` (OpenAPI 3.1, e.g. `#/components/pathItems/Pets`) is resolved
+ * (chains, cycles and depth are guarded by `resolveRef`); external refs are never followed. Path items that cannot be
+ * resolved are counted in `unresolved` rather than silently dropped.
+ */
+function listOperations(spec: Obj): { ops: OperationRef[]; unresolved: number } {
   const out: OperationRef[] = [];
-  for (const path of Object.keys(asRecord(spec.paths)).sort()) {
-    const pathItem = asRecord(asRecord(spec.paths)[path]);
+  let unresolved = 0;
+  const paths = asRecord(spec.paths);
+  for (const path of Object.keys(paths).sort()) {
+    const raw = paths[path];
+    const r = resolveRef(spec, raw);
+    if (r.problem !== undefined || !isRecord(r.value)) {
+      if (isRecord(raw) && typeof raw.$ref === 'string') unresolved++;
+      continue;
+    }
+    const pathItem = r.value;
     for (const method of HTTP_METHODS) {
       const op = pathItem[method];
       if (isRecord(op)) out.push({ method, path, op, pathItem });
     }
   }
-  return out;
+  return { ops: out, unresolved };
 }
 
 function serversOf(spec: Obj): string[] {
@@ -632,9 +697,10 @@ function tagsOf(spec: Obj, ops: OperationRef[]): string[] {
   const declared = asArray(spec.tags)
     .map((t) => asRecord(t).name)
     .filter((n): n is string => typeof n === 'string');
+  const declaredSet = new Set(declared); // O(1) membership; the array keeps declaration order
   const used = new Set<string>();
   for (const { op } of ops) for (const t of asArray(op.tags)) if (typeof t === 'string') used.add(t);
-  const extra = [...used].filter((t) => !declared.includes(t)).sort();
+  const extra = [...used].filter((t) => !declaredSet.has(t)).sort();
   return [...new Set([...declared, ...extra])];
 }
 
@@ -647,7 +713,7 @@ export function summarizeSpec(spec: unknown, opts: SummarizeOptions = {}): Obj {
   const doc = requireSpec(spec);
   const max = Math.max(1, Math.min(opts.maxOperations ?? DEFAULT_MAX_OPERATIONS, MAX_MAX_OPERATIONS));
   const info = asRecord(doc.info);
-  const ops = listOperations(doc);
+  const { ops, unresolved } = listOperations(doc);
   const shown = ops.slice(0, max).map(({ method, path, op }) => ({
     method: method.toUpperCase(),
     path,
@@ -663,6 +729,7 @@ export function summarizeSpec(spec: unknown, opts: SummarizeOptions = {}): Obj {
     securitySchemes: securitySchemesOf(doc).slice(0, 20),
     tags: tagsOf(doc, ops).slice(0, 100),
     totalOperations: ops.length,
+    ...(unresolved > 0 ? { unresolvedPathItems: unresolved } : {}),
     operations: shown,
     truncated: ops.length > shown.length,
   }) as Obj;
@@ -680,7 +747,7 @@ function trimTrailingSlashes(p: string): string {
 }
 
 function findOperation(spec: Obj, operation: string): OperationRef {
-  const ops = listOperations(spec);
+  const { ops } = listOperations(spec);
   const wanted = operation.trim();
   let found = ops.find((o) => o.op.operationId === wanted);
   if (!found) {
@@ -731,7 +798,7 @@ function describeParameters(spec: Obj, found: OperationRef): { params: Obj[]; bo
   return { params: [...merged.values()], bodyParam };
 }
 
-function describeRequestBody(spec: Obj, found: OperationRef, bodyParam: Obj | undefined): Obj | undefined {
+function describeRequestBody(spec: Obj, found: OperationRef, bodyParam: Obj | undefined, budget: TraversalBudget): Obj | undefined {
   if (isSwagger2(spec)) {
     if (!bodyParam) return undefined;
     const consumes = [...asArray(found.op.consumes), ...(found.op.consumes === undefined ? asArray(spec.consumes) : [])].filter(
@@ -739,7 +806,7 @@ function describeRequestBody(spec: Obj, found: OperationRef, bodyParam: Obj | un
     );
     return {
       required: bodyParam.required === true,
-      content: (consumes.length > 0 ? consumes : ['application/json']).map((ct) => bodyContentEntry(spec, ct, bodyParam.schema)),
+      content: (consumes.length > 0 ? consumes : ['application/json']).map((ct) => bodyContentEntry(spec, ct, bodyParam.schema, budget)),
     };
   }
   if (found.op.requestBody === undefined) return undefined;
@@ -748,7 +815,7 @@ function describeRequestBody(spec: Obj, found: OperationRef, bodyParam: Obj | un
   const rb = asRecord(r.value);
   return {
     required: rb.required === true,
-    content: Object.entries(asRecord(rb.content)).map(([ct, media]) => bodyContentEntry(spec, ct, asRecord(media).schema)),
+    content: Object.entries(asRecord(rb.content)).map(([ct, media]) => bodyContentEntry(spec, ct, asRecord(media).schema, budget)),
   };
 }
 
@@ -766,7 +833,7 @@ export function describeOperation(spec: unknown, operation: string): Obj {
   const doc = requireSpec(spec);
   const found = findOperation(doc, operation);
   const { params, bodyParam } = describeParameters(doc, found);
-  const requestBody = describeRequestBody(doc, found, bodyParam);
+  const requestBody = describeRequestBody(doc, found, bodyParam, newBudget());
   const tags = asArray(found.op.tags).filter((t): t is string => typeof t === 'string');
   return clipDeep({
     ...(typeof found.op.operationId === 'string' ? { operationId: found.op.operationId } : {}),
