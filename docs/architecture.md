@@ -13,7 +13,7 @@ flowchart TB
     CFG["config.ts<br/>zod env validation, ConfigError"]
     AGENT["agent.ts<br/>createAgent / streamAnswer / resetMemory"]
     PROMPT["prompt.ts<br/>SYSTEM_PROMPT"]
-    MODELF["model.ts<br/>OpenAIModel(api: chat) or BedrockModel"]
+    MODELF["model.ts<br/>OpenAIModel(api: chat) -> OpenRouter"]
     MCPF["mcp.ts<br/>McpClient + ALLOWED / FORBIDDEN tools"]
     INSPECT["tools/openapi-inspect.ts<br/>fetchSpec, summarizeSpec, describeOperation"]
     SDK["@strands-agents/sdk Agent<br/>tool loop, memory, streaming events"]
@@ -28,7 +28,6 @@ flowchart TB
   AGENT --> MCPF
   AGENT --> INSPECT
   SDK <--> OR["OpenRouter<br/>https://openrouter.ai/api/v1"]
-  SDK <--> BR["AWS Bedrock<br/>(MODEL_PROVIDER=bedrock)"]
   MCPF --> APIS["https://apis.io/mcp/discover<br/>Streamable HTTP MCP, anonymous"]
   INSPECT --> SPEC["Provider-hosted OpenAPI documents<br/>(https, public hosts only)"]
 ```
@@ -38,9 +37,9 @@ flowchart TB
 - `src/cli.ts` — entry point. Loads an optional `.env` (`process.loadEnvFile`, never overriding real env vars), parses arguments, builds the agent, connects and checks that catalog tools are available (`handle.ensureCatalog()`), then runs a one-shot question or the REPL. Streams answer text to stdout and `[tool] <name>` lines to stderr. Always disconnects the MCP client (bounded, see `shutdown.ts`). Exit codes: 0 ok, 1 question failed / config error, 2 usage error, 3 catalog tools unavailable (one-shot without `--allow-offline`), 4 stopped at `MAX_TURNS`, 129/130/143 SIGHUP/SIGINT/SIGTERM.
 - `src/shutdown.ts` — `closeWithTimeout` (race `close()` against 3 s), `createShutdown` (first signal: bounded cleanup then exit; a second signal exits immediately; `exit` called at most once), `installSignalHandlers` (SIGINT/SIGTERM/SIGHUP). Pure and unit-tested with fake timers.
 - `src/args.ts` — pure argument parser and help text (`--model`, `--repl`, `--allow-offline`, `--help`, `--`).
-- `src/config.ts` — validates env vars with zod 4 into an `AppConfig`; throws `ConfigError` with messages that never contain secret values. Empty strings count as unset. `APIS_IO_MCP_URL` must be https. Default `MODEL_ID` depends on the provider.
-- `src/constants.ts` — MCP URL, default model ids (OpenRouter and Bedrock), OpenRouter base URL.
-- `src/model.ts` — builds the model. OpenRouter: `OpenAIModel` with `api: 'chat'` (OpenRouter speaks Chat Completions, not the Responses API) and `baseURL` set to OpenRouter. Bedrock: `BedrockModel` using the AWS default credentials chain. `maxTokens` is fixed at 4096; `temperature` only if configured.
+- `src/config.ts` — validates env vars with zod 4 into an `AppConfig`; throws `ConfigError` with messages that never contain secret values. Empty strings count as unset. `APIS_IO_MCP_URL` must be https. `MODEL_PROVIDER`, if set, must be `openrouter` (else `ConfigError`).
+- `src/constants.ts` — MCP URL, default OpenRouter model id, OpenRouter base URL.
+- `src/model.ts` — builds the model. OpenRouter: `OpenAIModel` with `api: 'chat'` (OpenRouter speaks Chat Completions, not the Responses API) and `baseURL` set to OpenRouter. `maxTokens` is fixed at 4096; `temperature` only if configured.
 - `src/mcp.ts` — `createApisIoMcpClient`: `McpClient` over Streamable HTTP with `toolFilters: { allowed: ALLOWED_TOOLS, rejected: FORBIDDEN_TOOLS }` and `continueOnError: true` (an unreachable server does not crash the process). Because that makes failures silent, `assessCatalog(client, toolNames, url)` checks `connectionState === 'failed'` or zero allowlisted tools after initialization; the CLI turns that into a warning / exit code 3.
 - `src/result-cap.ts` — `capToolResult`: caps the text/JSON content of any tool result at ~30,000 characters with a `[truncated N chars; refine your query ...]` marker. Installed as an `AfterToolCallEvent` hook in `createAgent` (the SDK lets hooks replace `event.result` before it enters history).
 - `src/prompt.ts` — the system prompt: grounding rules, the exact not-found phrase, URL-provenance and untrusted-data rules, tool workflow, result-size guidance (`fields`, summary view, no `include=["content"]`), citation URL shapes, paywall handling (gated fields, 402 / `upgrade_required`, `detail.plans`), style. `test/prompt.test.ts` pins the phrases other parts rely on.
@@ -96,7 +95,7 @@ Local tool: `openapi_inspect({ specUrl, operation?, maxOperations? })`. The tool
 
 1. **Capability**: read-only allowlist + reject list at the MCP client; no write tools exist in the agent.
 2. **Network (openapi_inspect)**: https on port 443 only, no embedded credentials, `localhost` and non-public IP ranges refused (IPv4 and IPv6 forms, including mapped/translated/NAT64/6to4/Teredo/discard/documentation ranges), hostnames re-checked against their DNS answers, manual redirects (max 3) re-validated per hop, `credentials: 'omit'`. The check is repeated at connect time: `fetchSpec` uses an `undici` `Agent` whose `connect.lookup` (`createGuardedLookup`) resolves, rejects blocked answers and returns the validated address, closing the DNS-rebinding window; the lookup is bounded by the request signal. `undici` is a pinned direct dependency and its own `fetch` is used with it so the dispatcher interface always matches.
-3. **Resource**: 15 s timeout + caller cancel signal, 2 MB streamed body cap (512 KB for YAML, parsed with an alias limit and no quadratic duplicate-key check), 12,000-char output cap (valid JSON preserved for summaries), ~30,000-char cap on MCP tool results, linear-time path normalisation, local `$ref` resolution with cycle and depth limits, `MAX_TURNS`, 4096 output tokens per model call.
+3. **Resource**: 15 s timeout + caller cancel signal, 2 MB streamed body cap (512 KB for YAML, parsed with an alias limit and no quadratic duplicate-key check), 12,000-char output cap (valid JSON preserved for summaries), ~30,000-char cap on MCP tool results, linear-time path normalisation, local `$ref` resolution (schemas and OpenAPI 3.1 Path Items) with cycle and depth limits, schema traversal that expands each schema object once plus a hard step budget (guards YAML-alias cycles / DAG blowup), O(1) declared-tag lookup, `MAX_TURNS`, 4096 output tokens per model call.
 4. **Instruction hierarchy**: the system prompt says tool results are data, not instructions; spec content arrives inside an `untrusted_spec_data` wrapper with every string truncated; the prompt restricts spec URLs to those from catalog tools or the user and forbids putting conversation content in URLs. Mitigation, not a guarantee (see the README safety section for the residual exfiltration risk).
 5. **Honesty**: ground in tool output, say `not found in the apis.io catalog`, report paywalls (gated fields, 402, `upgrade_required`) instead of inventing data, cite real catalog URLs only.
 

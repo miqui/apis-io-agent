@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
-import { APIS_IO_MCP_URL, BEDROCK_DEFAULT_MODEL_ID, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
+import { APIS_IO_MCP_URL, DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
 
 const SECRET = 'sk-or-v1-super-secret-value-123';
 
@@ -67,27 +67,31 @@ describe('loadConfig', () => {
     expect(cfg.mcpUrl).toBe(APIS_IO_MCP_URL);
   });
 
-  it('supports bedrock without an OpenRouter key', () => {
-    const cfg = loadConfig({ MODEL_PROVIDER: 'bedrock', MODEL_ID: 'global.anthropic.claude-sonnet-4-6' });
-    expect(cfg.provider).toBe('bedrock');
-    expect(cfg.modelId).toBe('global.anthropic.claude-sonnet-4-6');
-    expect(cfg.apiKey).toBeUndefined();
-  });
-
-  it('gives bedrock its own default model id (not the OpenRouter one)', () => {
-    const cfg = loadConfig({ MODEL_PROVIDER: 'bedrock' });
-    expect(cfg.modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
-    expect(cfg.modelId).not.toBe(DEFAULT_MODEL_ID);
-    expect(BEDROCK_DEFAULT_MODEL_ID).toMatch(/^(global|us|eu|apac)\.anthropic\.claude-/);
-    expect(loadConfig({ MODEL_PROVIDER: 'bedrock', MODEL_ID: '  ' }).modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
-  });
-
   it('keeps the OpenRouter default for the openrouter provider', () => {
     expect(loadConfig({ OPENROUTER_API_KEY: SECRET, MODEL_PROVIDER: 'openrouter' }).modelId).toBe(DEFAULT_MODEL_ID);
   });
 
-  it('rejects an unknown provider', () => {
-    expect(() => loadConfig({ MODEL_PROVIDER: 'nope', OPENROUTER_API_KEY: SECRET })).toThrow(/MODEL_PROVIDER/);
+  it.each(['bedrock', 'nope', 'OpenRouter '])('rejects MODEL_PROVIDER=%s with a clear ConfigError', (v) => {
+    const run = () => loadConfig({ MODEL_PROVIDER: v, OPENROUTER_API_KEY: SECRET });
+    expect(run).toThrow(ConfigError);
+    expect(run).toThrow(/MODEL_PROVIDER: only openrouter is supported/);
+  });
+
+  it('accepts MODEL_PROVIDER=openrouter, and treats an empty one as unset', () => {
+    expect(loadConfig({ MODEL_PROVIDER: '', OPENROUTER_API_KEY: SECRET }).provider).toBe('openrouter');
+  });
+
+  it('a non-openrouter MODEL_PROVIDER is rejected even without a key', () => {
+    expect(() => loadConfig({ MODEL_PROVIDER: 'bedrock' })).toThrow(/only openrouter is supported/);
+  });
+
+  it('the missing-key message only talks about OpenRouter', () => {
+    expect(() => loadConfig({})).toThrow(/OPENROUTER_API_KEY is not set/);
+    try {
+      loadConfig({});
+    } catch (e) {
+      expect((e as Error).message).not.toMatch(/bedrock|aws|MODEL_PROVIDER/i);
+    }
   });
 
   it.each(['abc', '0', '-3', '2.5', '1000'])('rejects invalid MAX_TURNS=%s', (v) => {

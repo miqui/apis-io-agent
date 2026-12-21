@@ -114,7 +114,7 @@ Every tool takes an optional `context` string. `get_prices` is free (and is on t
 
 ```ts
 const agent = new Agent({
-  model,                 // Model | ModelRouter | string (a string is a *Bedrock* model id — always pass an OpenAIModel instance)
+  model,                 // Model | ModelRouter | string (always pass an OpenAIModel instance, not a string)
   tools: [tool1, mcp],
   systemPrompt: '...',   // string | SystemPromptData
   printer: false,        // see below

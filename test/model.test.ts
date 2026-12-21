@@ -1,8 +1,7 @@
-import { BedrockModel } from '@strands-agents/sdk';
 import { OpenAIModel } from '@strands-agents/sdk/models/openai';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { BEDROCK_DEFAULT_MODEL_ID, OPENROUTER_BASE_URL } from '../src/constants.js';
+import { OPENROUTER_BASE_URL } from '../src/constants.js';
 import { createModel } from '../src/model.js';
 
 describe('createModel', () => {
@@ -24,18 +23,5 @@ describe('createModel', () => {
     expect(client.baseURL).toBe(OPENROUTER_BASE_URL);
     expect(client.apiKey).toBe('sk-test');
     expect(client._options?.defaultHeaders).toMatchObject({ 'X-Title': 'apis-io-agent' });
-  });
-
-  it('builds a BedrockModel for the bedrock provider', () => {
-    const model = createModel(
-      loadConfig({ MODEL_PROVIDER: 'bedrock', MODEL_ID: 'global.anthropic.claude-sonnet-4-6' }),
-    );
-    expect(model).toBeInstanceOf(BedrockModel);
-    expect(model.getConfig().modelId).toBe('global.anthropic.claude-sonnet-4-6');
-  });
-
-  it('uses the Bedrock-specific default id (not the OpenRouter id) when MODEL_ID is unset', () => {
-    const model = createModel(loadConfig({ MODEL_PROVIDER: 'bedrock' }));
-    expect(model.getConfig().modelId).toBe(BEDROCK_DEFAULT_MODEL_ID);
   });
 });

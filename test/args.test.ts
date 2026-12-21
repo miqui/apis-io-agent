@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { HELP_TEXT, parseArgs } from '../src/args.js';
-import { BEDROCK_DEFAULT_MODEL_ID } from '../src/constants.js';
 
 describe('parseArgs', () => {
   it('no args -> repl', () => {
@@ -39,10 +38,10 @@ describe('parseArgs', () => {
     expect(parseArgs(['hi'])).toEqual({ kind: 'ask', prompt: 'hi' }); // absent -> not set
   });
 
-  it('help documents --allow-offline, per-provider default models, https MCP URL and exit codes', () => {
+  it('help documents --allow-offline, the default model, https MCP URL and exit codes', () => {
     expect(HELP_TEXT).toContain('--allow-offline');
     expect(HELP_TEXT).toContain('anthropic/claude-sonnet-5.5');
-    expect(HELP_TEXT).toContain(BEDROCK_DEFAULT_MODEL_ID);
+    expect(HELP_TEXT).not.toMatch(/bedrock|MODEL_PROVIDER/i);
     expect(HELP_TEXT).toMatch(/https/);
     expect(HELP_TEXT).toMatch(/Exit codes/i);
     for (const code of ['0', '1', '2', '3', '4', '130']) expect(HELP_TEXT).toMatch(new RegExp(`\\b${code}\\b`));
